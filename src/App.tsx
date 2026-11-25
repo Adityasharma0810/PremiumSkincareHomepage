@@ -66,14 +66,14 @@ const reviews = [
 ]
 const infoCopy: Record<string, string> = {
   "Our story":
-    "Less noise. More nourishment. Derma aura is a thoughtful approach to everyday skincare, inspired by Indian skin and the rituals that bring us back to ourselves. This is a concept storefront; products and claims are illustrative.",
+    "Derma Aura was born from a vision to make a meaningful difference in the way people care for their skin. Rooted in dermatological science and inspired by the belief that healthy skin nurtures confidence, we strive to bring together innovation, quality, and care in every product we create. We believe skincare is more than treating a concern—it is about restoring comfort, embracing individuality, and helping people feel their best in their own skin. Every step of our journey reflects a simple promise: to care with purpose, innovate with passion, and inspire confidence that shines from within.",
   Shipping:
-    "In this storefront concept, standard delivery is 3–5 working days across India. Shipping is complimentary on every order.",
+    "Free delivery on orders above ₹349. For orders below ₹350, delivery is calculated by Shiprocket using your delivery PIN code.",
   Returns:
     "Your peace of mind matters. For this concept, unopened products are eligible for return within 7 days of delivery. No purchases are processed in this demo.",
   FAQ: "Start simple: cleanse, treat, moisturise, and protect. Introduce one active at a time, patch test before use, and wear SPF every morning.",
   Contact:
-    "A little guidance goes a long way. Explore our skincare FAQ or use the chat button for help finding your next ritual. This is an interactive brand concept, not a live shop.",
+    "We’d be happy to help with your skincare and order questions.",
   "Checkout preview":
     "Checkout uses Razorpay. Test keys simulate payments; live keys charge real payments.",
 }
@@ -98,10 +98,12 @@ export default function App() {
   const [auraShieldVariant, setAuraShieldVariant] = useState<ProductVariant | null>(null)
   const [auraShieldLoadError, setAuraShieldLoadError] = useState("")
   const [auraShieldAdding, setAuraShieldAdding] = useState(false)
+  const [bundleAdding, setBundleAdding] = useState(false)
   const [expandedProducts, setExpandedProducts] = useState<string[]>([])
   const [dataLoading, setDataLoading] = useState(true)
   const serumRef = useRef<HTMLElement>(null)
   const auraShieldAddInProgress = useRef(false)
+  const bundleAddInProgress = useRef(false)
   const catalogueRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLElement>(null)
@@ -117,6 +119,17 @@ export default function App() {
     refresh: refreshCart,
   } = useCart()
   const count = summary?.itemCount ?? 0
+  const sunscreenProduct = catalogueProducts.find((product) => {
+    const name = product.name.toLowerCase()
+    return name.includes("aura shield") && name.includes("sun")
+  })
+  const ceraAuraProduct = catalogueProducts.find((product) =>
+    product.name.toLowerCase().includes("cera aura"),
+  )
+  const melaAuraProduct = catalogueProducts.find((product) => {
+    const name = product.name.toLowerCase()
+    return name.includes("mela aura") || (name.includes("mela") && name.includes("pigmentation"))
+  })
 
   useEffect(() => {
     const syncRoute = () => {
@@ -419,6 +432,42 @@ export default function App() {
       setAuraShieldAdding(false)
     }
   }
+  async function handleShopBundle(variantIds: Array<string | null>, title: string) {
+    if (bundleAddInProgress.current) return
+    if (variantIds.some((variantId) => !variantId)) {
+      setNotice("One or more products in this offer are currently unavailable.")
+      return
+    }
+    if (cartLoading) {
+      setNotice("Your bag is still loading. Please try again.")
+      return
+    }
+
+    bundleAddInProgress.current = true
+    setBundleAdding(true)
+    let addedCount = 0
+    try {
+      for (const variantId of variantIds) {
+        if (!variantId) throw new Error("One or more products in this offer are currently unavailable.")
+        await addToCart(variantId, 1)
+        addedCount += 1
+      }
+      setNotice(`${title} added to your bag with the offer savings.`)
+      navigate("bag")
+    } catch (error) {
+      console.error("Could not add offer products to bag", error)
+      setNotice(
+        addedCount
+          ? "Some offer products were added, but the full offer could not be completed. Please review your bag."
+          : error instanceof Error
+            ? error.message
+            : "Could not add this offer to your bag. Please try again.",
+      )
+    } finally {
+      bundleAddInProgress.current = false
+      setBundleAdding(false)
+    }
+  }
   async function handleAdd(p: UIProduct) {
     if (!p.variantId) {
       setNotice(`${p.name} is not available right now.`)
@@ -650,7 +699,6 @@ export default function App() {
                   <section className="brand-hero" aria-labelledby="brand-hero-title">
                     <div className="brand-hero-inner">
                       <div className="brand-hero-copy">
-                        <span className="eyebrow">SKINCARE, WITH SOUL</span>
                         <h1 id="brand-hero-title">
                           Beauty that begins
                           <br />
@@ -680,12 +728,110 @@ export default function App() {
                           </button>
                         </div>
                       </div>
-                      <div className="brand-hero-portrait" aria-hidden="true">
-                        <img
-                          src="/images/Radiant%20Beauty%20Skincare%20Portrait.png"
-                          alt=""
-                        />
-                      </div>
+                    </div>
+                  </section>
+                  <section className="offer-section section-shell" aria-labelledby="offer-heading">
+                    <div className="offer-heading">
+                      <span className="eyebrow">A LITTLE MORE GLOW FOR LESS</span>
+                      <h2 id="offer-heading">Thoughtful <em>pairings.</em></h2>
+                    </div>
+                    <div className="offer-grid">
+                      <article className="offer-card">
+                        <div className="offer-products" aria-label="Aura Shield Sunscreen and Cera Aura Moisturizer">
+                          <img
+                            src={sunscreenProduct?.imageUrl || "/images/Derma%20Aura%20Aura%20Shield%20Sunscreen%20Tube.png"}
+                            alt="Aura Shield Sunscreen"
+                          />
+                          <img
+                            src={ceraAuraProduct?.imageUrl || "/images/Derma%20Aura%20Hydrating%20Moisturizer%20Tube.png"}
+                            alt="Cera Aura Moisturizer"
+                          />
+                        </div>
+                        <div className="offer-copy">
+                          <span className="offer-tag">THE DAILY DUO</span>
+                          <h3>Aura Shield Sunscreen + Cera Aura Moisturizer</h3>
+                          <p>Everyday hydration and sun care, together.</p>
+                          <div className="offer-price">
+                            <del>₹920</del>
+                            <strong>₹849</strong>
+                            <span>Save ₹71</span>
+                          </div>
+                          <span className="offer-delivery">Free delivery included</span>
+                          <button
+                            className="offer-button"
+                            type="button"
+                            disabled={
+                              bundleAdding ||
+                              cartLoading ||
+                              dataLoading ||
+                              !sunscreenProduct?.variantId ||
+                              !ceraAuraProduct?.variantId
+                            }
+                            onClick={() =>
+                              handleShopBundle(
+                                [sunscreenProduct?.variantId ?? null, ceraAuraProduct?.variantId ?? null],
+                                "The Daily Duo",
+                              )
+                            }
+                          >
+                            {bundleAdding ? "Adding offer…" : "Shop now"}
+                            <Icon name="arrow" size={17} />
+                          </button>
+                        </div>
+                      </article>
+                      <article className="offer-card offer-card-featured">
+                        <div className="offer-products offer-products-three" aria-label="Aura Shield Sunscreen, Cera Aura Moisturizer and Mela Aura Anti-Pigmentation Cream">
+                          <img
+                            src={sunscreenProduct?.imageUrl || "/images/Derma%20Aura%20Aura%20Shield%20Sunscreen%20Tube.png"}
+                            alt="Aura Shield Sunscreen"
+                          />
+                          <img
+                            src={ceraAuraProduct?.imageUrl || "/images/Derma%20Aura%20Hydrating%20Moisturizer%20Tube.png"}
+                            alt="Cera Aura Moisturizer"
+                          />
+                          {melaAuraProduct?.imageUrl ? (
+                            <img src={melaAuraProduct.imageUrl} alt="Mela Aura Anti-Pigmentation Cream" />
+                          ) : (
+                            <span className="offer-image-placeholder">Mela Aura</span>
+                          )}
+                        </div>
+                        <div className="offer-copy">
+                          <span className="offer-tag">THE COMPLETE RITUAL</span>
+                          <h3>Sun protection, hydration + pigmentation care</h3>
+                          <p>Aura Shield + Cera Aura + Mela Aura</p>
+                          <div className="offer-price">
+                            <del>₹1,300</del>
+                            <strong>₹1,199</strong>
+                            <span>Save ₹101</span>
+                          </div>
+                          <span className="offer-delivery">Free delivery included</span>
+                          <button
+                            className="offer-button"
+                            type="button"
+                            disabled={
+                              bundleAdding ||
+                              cartLoading ||
+                              dataLoading ||
+                              !sunscreenProduct?.variantId ||
+                              !ceraAuraProduct?.variantId ||
+                              !melaAuraProduct?.variantId
+                            }
+                            onClick={() =>
+                              handleShopBundle(
+                                [
+                                  sunscreenProduct?.variantId ?? null,
+                                  ceraAuraProduct?.variantId ?? null,
+                                  melaAuraProduct?.variantId ?? null,
+                                ],
+                                "The Complete Ritual",
+                              )
+                            }
+                          >
+                            {bundleAdding ? "Adding offer…" : "Shop now"}
+                            <Icon name="arrow" size={17} />
+                          </button>
+                        </div>
+                      </article>
                     </div>
                   </section>
                   <section className="shop-section catalogue-section" id="shop">
@@ -1033,12 +1179,14 @@ export default function App() {
                       Made for your skin. And your everyday.
                     </p>
                     <div className="socials">
-                      <button
+                      <a
                         aria-label="Instagram"
-                        onClick={() => setInfo("Our story")}
+                        href="https://www.instagram.com/dermaauraindia?avpt=MXU0c2dtaXcwa3VpbA=="
+                        target="_blank"
+                        rel="noopener noreferrer"
                       >
                         <Icon name="instagram" size={19} />
-                      </button>
+                      </a>
                       <button
                         aria-label="Pinterest"
                         onClick={() => setInfo("Our story")}
@@ -1180,6 +1328,25 @@ export default function App() {
                               ? "This is a demonstration storefront. No payment or personal account data is collected. Newsletter entries are sent to Supabase and stored in the newsletter_subscribers table."
                               : "Let’s keep it simple: cleanse gently, treat thoughtfully, moisturise daily, and always wear SPF. New to actives? Start with our Vitamin C serum two or three mornings a week and patch test first.")}{" "}
                         </p>
+                        {info === "Our story" && (
+                          <p className="story-tagline">Derma Aura — The science behind your glow.</p>
+                        )}
+                        {(info === "Our story" || info === "Contact") && (
+                          <address className="contact-details">
+                            <strong>Contact us</strong>
+                            <a href="tel:+918105241814">+91 81052 41814</a>
+                            <a href="tel:+919448570617">+91 94485 70617</a>
+                            <strong>Email</strong>
+                            <a href="mailto:Info@dermaaura.health">Info@dermaaura.health</a>
+                            <a
+                              href="https://www.instagram.com/dermaauraindia?avpt=MXU0c2dtaXcwa3VpbA=="
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              Instagram
+                            </a>
+                          </address>
+                        )}
                         <Button
                           onClick={() => {
                             setInfo(null)

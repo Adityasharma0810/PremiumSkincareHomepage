@@ -208,7 +208,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     localStorage.removeItem(GUEST_CART_KEY)
     setGuestItems([])
-    setSummary({ itemCount: 0, subtotal: 0, items: [] })
+    setSummary({ itemCount: 0, subtotal: 0, bundleDiscount: 0, items: [] })
   }
 
   return (

@@ -21,7 +21,12 @@ import type {
   ProductWithDetails,
   Shipment,
 } from "@/lib/types"
-import type { CheckoutMethod, ShippingAddress } from "@/services/razorpay"
+import {
+  getShiprocketShippingQuote,
+  type CheckoutMethod,
+  type ShippingAddress,
+} from "@/services/razorpay"
+import { FREE_SHIPPING_THRESHOLD } from "@/lib/promotions"
 
 export type Route = "home" | "concerns" | "bag" | "orders" | "sign-in" | "product"
 export function readRoute(): Route {
@@ -332,7 +337,6 @@ export function OrdersPage({ userId }: { userId: string | null }) {
                       <header className="paid-order-header">
                         <div>
                           <span className="eyebrow">ORDER</span>
-                          <h2>{order.order_number}</h2>
                           <p>
                             {order.payment_status === "paid" ? "Paid" : "Placed"}{" "}
                             {new Date(order.paid_at || order.created_at).toLocaleDateString("en-IN", {
@@ -988,7 +992,12 @@ type BagProps = {
   coupon: Coupon | null
   setCoupon: (value: Coupon | null) => void
   checkoutLoading: boolean
-  summary: { itemCount: number; subtotal: number; items: CartItemUI[] } | null
+  summary: {
+    itemCount: number
+    subtotal: number
+    bundleDiscount: number
+    items: CartItemUI[]
+  } | null
   setQuantity: (itemId: string, quantity: number) => void
   removeItem: (itemId: string) => void
 }
@@ -1246,7 +1255,7 @@ export function ProductDetailPage({
             )}
             <div className="product-detail-assurance">
               <span><Icon name="leaf" size={17} /> Thoughtful ingredients</span>
-              <span><Icon name="arrow" size={16} /> Complimentary shipping</span>
+              <span><Icon name="arrow" size={16} /> Free delivery above ₹349</span>
             </div>
           </section>
         </div>
@@ -1296,6 +1305,13 @@ export function BagPage({
   const [saveAddress, setSaveAddress] = useState(false)
   const [addressError, setAddressError] = useState("")
   const [addressesLoading, setAddressesLoading] = useState(false)
+  const [shippingQuote, setShippingQuote] = useState<{
+    pincode: string
+    paymentMethod: CheckoutMethod
+    fee: number
+  } | null>(null)
+  const [shippingQuoteLoading, setShippingQuoteLoading] = useState(false)
+  const [shippingQuoteError, setShippingQuoteError] = useState("")
   const [shippingAddress, setShippingAddress] = useState<ShippingAddress>({
     recipientName: user?.full_name ?? "",
     phone: "",
@@ -1356,18 +1372,31 @@ export function BagPage({
 
   const items = summary?.items ?? []
   const subtotal = summary?.subtotal ?? 0
+  const bundleDiscount = summary?.bundleDiscount ?? 0
+  const productSubtotal = Math.max(0, subtotal - bundleDiscount)
   const discount = coupon && subtotal >= Number(coupon.minimum_order_value || 0)
-    ? Math.round(Math.min(
-        coupon.discount_type.includes("percent")
-          ? subtotal * Number(coupon.discount_value) / 100
-          : Number(coupon.discount_value),
-        coupon.maximum_discount == null
-          ? Number.POSITIVE_INFINITY
-          : Number(coupon.maximum_discount),
-        subtotal,
-      ))
+    ? Math.min(
+        Math.max(0, subtotal - bundleDiscount),
+        Math.round(Math.min(
+          coupon.discount_type.includes("percent")
+            ? subtotal * Number(coupon.discount_value) / 100
+            : Number(coupon.discount_value),
+          coupon.maximum_discount == null
+            ? Number.POSITIVE_INFINITY
+            : Number(coupon.maximum_discount),
+        )),
+      )
     : 0
-  const shipping = 0
+  const freeShipping = productSubtotal >= FREE_SHIPPING_THRESHOLD
+  const shipping = freeShipping
+    ? 0
+    : shippingQuote?.pincode === shippingAddress.pincode &&
+        shippingQuote.paymentMethod === paymentMethod
+      ? shippingQuote.fee
+      : null
+  const orderTotal = shipping == null
+    ? null
+    : subtotal + shipping - bundleDiscount - discount
   const savings =
     items.reduce(
       (sum, item) =>
@@ -1375,7 +1404,63 @@ export function BagPage({
         Math.max(0, (item.compareAtPrice ?? item.unitPrice) - item.unitPrice) *
           item.quantity,
       0,
-    ) + discount
+    ) + bundleDiscount + discount
+
+  useEffect(() => {
+    if (freeShipping) {
+      setShippingQuote(null)
+      setShippingQuoteLoading(false)
+      setShippingQuoteError("")
+      return
+    }
+    if (!deliveryStep || !user || !/^\d{6}$/.test(shippingAddress.pincode)) {
+      setShippingQuote(null)
+      setShippingQuoteLoading(false)
+      setShippingQuoteError("")
+      return
+    }
+
+    let active = true
+    setShippingQuote(null)
+    setShippingQuoteLoading(true)
+    setShippingQuoteError("")
+    const timer = window.setTimeout(() => {
+      getShiprocketShippingQuote(shippingAddress.pincode, paymentMethod)
+        .then((fee) => {
+          if (active) {
+            setShippingQuote({
+              pincode: shippingAddress.pincode,
+              paymentMethod,
+              fee,
+            })
+          }
+        })
+        .catch((cause: unknown) => {
+          console.error("Could not calculate Shiprocket shipping", cause)
+          if (active) {
+            setShippingQuoteError(
+              cause instanceof Error
+                ? cause.message
+                : "Delivery could not be calculated. Please check the PIN and try again.",
+            )
+          }
+        })
+        .finally(() => {
+          if (active) setShippingQuoteLoading(false)
+        })
+    }, 350)
+
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [
+    deliveryStep,
+    freeShipping,
+    paymentMethod,
+    shippingAddress.pincode,
+    user,
+  ])
 
   function updateShippingAddress<K extends keyof ShippingAddress>(field: K, value: ShippingAddress[K]) {
     setSelectedAddressId("")
@@ -1404,6 +1489,10 @@ export function BagPage({
   async function submitCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setAddressError("")
+    if (shipping == null) {
+      setShippingQuoteError("Wait for the delivery charge to finish calculating before placing your order.")
+      return
+    }
     if (saveAddress && user) {
       const normalize = (value: string | null | undefined) => (value ?? "").trim().toLowerCase()
       const existingAddress = savedAddresses.find((address) =>
@@ -1505,7 +1594,9 @@ export function BagPage({
               </div>
               <div className="bag-shipping">
                 <Icon name="check" size={17} />
-                "A little care, on us. Shipping is complimentary on every order."
+                {freeShipping
+                  ? "Free delivery unlocked on your order."
+                  : "Free delivery on orders above ₹349. Delivery below ₹350 is calculated by Shiprocket."}
               </div>
               {items.map((p) => (
                 <article className="bag-line" key={p.id}>
@@ -1592,10 +1683,18 @@ export function BagPage({
                 </div>
                 <div>
                   <dt>Shipping</dt>
-                  <dd className={shipping ? "" : "summary-free"}>
-                    {shipping ? rupees(shipping) : "On us"}
+                  <dd className={shipping === 0 ? "summary-free" : ""}>
+                    {shipping == null
+                      ? deliveryStep ? "Enter a valid PIN code" : "At checkout"
+                      : shipping === 0 ? "Free" : rupees(shipping)}
                   </dd>
                 </div>
+                {bundleDiscount > 0 && (
+                  <div className="summary-discount">
+                    <dt>Offer savings</dt>
+                    <dd>−{rupees(bundleDiscount)}</dd>
+                  </div>
+                )}
                 {coupon && (
                   <div className="summary-discount">
                     <dt>{coupon.code} · discount</dt>
@@ -1655,7 +1754,7 @@ export function BagPage({
               </div>
               <div className="summary-total">
                 <span>Total</span>
-                <strong>{rupees(subtotal + shipping - discount)}</strong>
+                <strong>{orderTotal == null ? "—" : rupees(orderTotal)}</strong>
               </div>
               <p className="summary-tax">Inclusive of all taxes.</p>
               {savings > 0 && (
@@ -1815,6 +1914,21 @@ export function BagPage({
                       required
                     />
                   </label>
+                  {!freeShipping && shippingQuoteLoading && (
+                    <p className="checkout-address-note" role="status">
+                      Checking Shiprocket delivery charge…
+                    </p>
+                  )}
+                  {!freeShipping && shippingQuoteError && (
+                    <p className="checkout-address-error" role="alert">
+                      {shippingQuoteError}
+                    </p>
+                  )}
+                  {!freeShipping && shipping != null && (
+                    <p className="checkout-address-note" role="status">
+                      Shiprocket delivery charge: {rupees(shipping)}
+                    </p>
+                  )}
                   <label className="checkout-save-address">
                     <input
                       type="checkbox"
@@ -1848,15 +1962,19 @@ export function BagPage({
                       />
                       <span>
                         <strong>Cash on delivery</strong>
-                        <small>Pay {rupees(subtotal + shipping - discount)} in cash when your order arrives</small>
+                        <small>Pay {orderTotal == null ? "the total shown above" : rupees(orderTotal)} in cash when your order arrives</small>
                       </span>
                     </label>
                   </fieldset>
-                  <button className="button" type="submit" disabled={checkoutLoading}>
+                  <button
+                    className="button"
+                    type="submit"
+                    disabled={checkoutLoading || orderTotal == null || shippingQuoteLoading}
+                  >
                     {checkoutLoading
                       ? paymentMethod === "cod" ? "Placing your COD order…" : "Opening secure checkout…"
                       : paymentMethod === "cod"
-                        ? `Place COD order · ${rupees(subtotal + shipping - discount)}`
+                        ? `Place COD order · ${rupees(orderTotal ?? subtotal)}`
                         : "Pay securely with Razorpay"}
                   </button>
                 </form>

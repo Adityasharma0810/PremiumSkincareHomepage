@@ -17,10 +17,64 @@ type CartRow = {
     size_label: string | null
     price: number
     compare_at_price: number | null
+    is_default: boolean
     stock_quantity: number
     is_active: boolean
     product: { name: string; is_active: boolean } | null
   } | null
+}
+
+function getBundleDiscount(items: Array<{
+  productName: string
+  quantity: number
+  isDefault: boolean
+  unitPrice: number
+}>): number {
+  const products = {
+    sunscreen: { quantity: 0, unitPrice: 0 },
+    moisturizer: { quantity: 0, unitPrice: 0 },
+    pigmentation: { quantity: 0, unitPrice: 0 },
+  }
+  for (const item of items) {
+    if (!item.isDefault) continue
+    const name = item.productName.toLowerCase().replace(/[^a-z0-9]/g, '')
+    let product: keyof typeof products | null = null
+    if (name.includes('aurashield') && name.includes('sun')) {
+      product = 'sunscreen'
+    } else if (name.includes('ceraaura')) {
+      product = 'moisturizer'
+    } else if (
+      name.includes('melaaura') ||
+      (name.includes('mela') && name.includes('pigmentation'))
+    ) {
+      product = 'pigmentation'
+    }
+    if (product) {
+      products[product].quantity += item.quantity
+      products[product].unitPrice = item.unitPrice
+    }
+  }
+  const threeProductBundles = Math.min(
+    products.sunscreen.quantity,
+    products.moisturizer.quantity,
+    products.pigmentation.quantity,
+  )
+  const twoProductBundles = Math.min(
+    products.sunscreen.quantity - threeProductBundles,
+    products.moisturizer.quantity - threeProductBundles,
+  )
+  const threeProductSavings = Math.max(
+    0,
+    products.sunscreen.unitPrice +
+      products.moisturizer.unitPrice +
+      products.pigmentation.unitPrice -
+      1199,
+  )
+  const twoProductSavings = Math.max(
+    0,
+    products.sunscreen.unitPrice + products.moisturizer.unitPrice - 849,
+  )
+  return threeProductBundles * threeProductSavings + twoProductBundles * twoProductSavings
 }
 
 function jsonResponse(body: unknown, status = 200) {
@@ -140,6 +194,76 @@ async function shiprocketRequest(
   return result
 }
 
+async function getShiprocketShippingFee(
+  deliveryPostcode: string,
+  isCod: boolean,
+): Promise<number> {
+  const configuration = shiprocketConfiguration()
+  if (configuration.missing.length) {
+    throw new Error('Shiprocket shipping is not fully configured.')
+  }
+
+  const token = await getShiprocketToken()
+  const query = new URLSearchParams({
+    pickup_postcode: Deno.env.get('SHIPROCKET_PICKUP_PINCODE')!.trim(),
+    delivery_postcode: deliveryPostcode,
+    weight: String(configuration.weight),
+    cod: isCod ? '1' : '0',
+  })
+  const response = await shiprocketRequest(
+    token,
+    `/courier/serviceability/?${query.toString()}`,
+  )
+  const data = response.data as Record<string, unknown> | undefined
+  const couriers = Array.isArray(data?.available_courier_companies)
+    ? data.available_courier_companies as Array<Record<string, unknown>>
+    : []
+  const rates = couriers
+    .map((courier) => Number(courier.freight_charge ?? courier.rate))
+    .filter((rate) => Number.isFinite(rate) && rate >= 0)
+    .sort((a, b) => a - b)
+  if (!rates.length) {
+    throw new Error('Shiprocket has no courier available for this delivery PIN code.')
+  }
+  return Math.ceil(rates[0])
+}
+
+async function quoteShipping(request: Request, body: Record<string, unknown>) {
+  const authorization = request.headers.get('Authorization')
+  if (!authorization?.startsWith('Bearer ')) {
+    return jsonResponse({ error: 'Sign in to calculate delivery.' }, 401)
+  }
+  const authClient = createClient(
+    requiredEnv('SUPABASE_URL'),
+    requiredEnv('SUPABASE_ANON_KEY'),
+    {
+      global: { headers: { Authorization: authorization } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    },
+  )
+  const { data: { user }, error } = await authClient.auth.getUser(
+    authorization.slice('Bearer '.length),
+  )
+  if (error || !user) return jsonResponse({ error: 'Your session has expired. Sign in again.' }, 401)
+
+  const pincode = typeof body.pincode === 'string' ? body.pincode.trim() : ''
+  if (!/^\d{6}$/.test(pincode)) {
+    return jsonResponse({ error: 'Enter a valid 6-digit delivery PIN code.' }, 400)
+  }
+  try {
+    const fee = await getShiprocketShippingFee(
+      pincode,
+      body.paymentMethod === 'cod',
+    )
+    return jsonResponse({ fee })
+  } catch (error) {
+    console.error('Could not quote Shiprocket shipping:', error)
+    return jsonResponse({
+      error: 'Delivery could not be calculated for this PIN code. Please check the PIN and try again.',
+    }, 502)
+  }
+}
+
 function mapShiprocketStatus(status: unknown): string {
   const normalized = String(status || '')
     .trim()
@@ -172,6 +296,7 @@ async function bookShiprocketShipment(
   order: {
     order_number: string
     total_amount: number
+    shipping_fee: number
     shipping_address_snapshot: Record<string, unknown> | null
     customer_name: string
     customer_email: string
@@ -236,13 +361,13 @@ async function bookShiprocketShipment(
       hsn: '',
     })),
     payment_method: isCod ? 'COD' : 'Prepaid',
-    shipping_charges: 0,
+    shipping_charges: Number(order.shipping_fee),
     giftwrap_charges: 0,
     transaction_charges: 0,
     total_discount: Math.max(
       0,
       items.reduce((sum, item) => sum + Number(item.unit_price) * item.quantity, 0) -
-        Number(order.total_amount),
+        (Number(order.total_amount) - Number(order.shipping_fee)),
     ),
     sub_total: items.reduce((sum, item) => sum + Number(item.unit_price) * item.quantity, 0),
     length: configuration.length,
@@ -506,6 +631,7 @@ async function createOrder(
         size_label,
         price,
         compare_at_price,
+        is_default,
         stock_quantity,
         is_active,
         product:products!inner (name, is_active)
@@ -534,8 +660,19 @@ async function createOrder(
     (sum, item) => sum + Number(item.variant!.price) * item.quantity,
     0,
   )
+  const bundleDiscount = Math.min(
+    getBundleDiscount(
+      items.map((item) => ({
+        productName: item.variant!.product!.name,
+        quantity: item.quantity,
+        isDefault: item.variant!.is_default,
+        unitPrice: Number(item.variant!.price),
+      })),
+    ),
+    subtotal,
+  )
   let couponId: string | null = null
-  let discountAmount = 0
+  let couponDiscountAmount = 0
   const couponCode = typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : ''
   if (couponCode) {
     const now = new Date().toISOString()
@@ -576,16 +713,33 @@ async function createOrder(
       }
     }
     couponId = coupon.id
-    discountAmount = coupon.discount_type.includes('percent')
+    couponDiscountAmount = coupon.discount_type.includes('percent')
       ? subtotal * Number(coupon.discount_value) / 100
       : Number(coupon.discount_value)
     if (coupon.maximum_discount != null) {
-      discountAmount = Math.min(discountAmount, Number(coupon.maximum_discount))
+      couponDiscountAmount = Math.min(couponDiscountAmount, Number(coupon.maximum_discount))
     }
-    discountAmount = Math.min(subtotal, Math.round(discountAmount))
+    couponDiscountAmount = Math.min(
+      subtotal - bundleDiscount,
+      Math.round(couponDiscountAmount),
+    )
   }
 
-  const shippingFee = 0
+  const discountAmount = bundleDiscount + couponDiscountAmount
+  let shippingFee = 0
+  if (subtotal - bundleDiscount < 350) {
+    try {
+      shippingFee = await getShiprocketShippingFee(
+        shippingAddress.pincode,
+        paymentMethod === 'cod',
+      )
+    } catch (error) {
+      console.error('Could not calculate Shiprocket shipping for checkout:', error)
+      return jsonResponse({
+        error: 'Delivery could not be calculated for this PIN code. Please check the PIN and try again.',
+      }, 502)
+    }
+  }
   const totalAmount = subtotal + shippingFee - discountAmount
   const amountInPaise = Math.round(totalAmount * 100)
   if (
@@ -683,7 +837,11 @@ async function createOrder(
     status: 'created',
     signature_verified: false,
     payment_method: paymentMethod === 'cod' ? 'cash_on_delivery' : null,
-    gateway_response: { cart_id: cartId, payment_method: paymentMethod },
+    gateway_response: {
+      cart_id: cartId,
+      payment_method: paymentMethod,
+      coupon_discount_amount: couponDiscountAmount,
+    },
   })
   if (paymentError) {
     await admin.from('orders').update({ status: 'cancelled' }).eq('id', order.id)
@@ -691,14 +849,14 @@ async function createOrder(
   }
 
   if (paymentMethod === 'cod') {
-    if (couponId && discountAmount > 0) {
+    if (couponId && couponDiscountAmount > 0) {
       const { error: redemptionError } = await admin
         .from('coupon_redemptions')
         .insert({
           coupon_id: couponId,
           order_id: order.id,
           user_id: user.id,
-          discount_amount: discountAmount,
+          discount_amount: couponDiscountAmount,
         })
       if (redemptionError) {
         const [{ error: orderUpdateError }, { error: paymentUpdateError }] = await Promise.all([
@@ -737,6 +895,7 @@ async function createOrder(
       shipmentPending = await bookShiprocketShipment(admin, shipment.id, {
         order_number: order.order_number,
         total_amount: totalAmount,
+        shipping_fee: shippingFee,
         shipping_address_snapshot: shippingAddress,
         customer_name: shippingAddress.recipient_name,
         customer_email: user.email ?? '',
@@ -832,7 +991,7 @@ async function verifyPayment(request: Request, body: Record<string, unknown>) {
 
   const { data: order, error: orderLookupError } = await admin
     .from('orders')
-    .select('order_number, total_amount, coupon_id, discount_amount, shipping_address_snapshot, customer_name, customer_email, customer_phone')
+    .select('order_number, total_amount, shipping_fee, coupon_id, discount_amount, shipping_address_snapshot, customer_name, customer_email, customer_phone')
     .eq('id', orderId)
     .eq('user_id', user.id)
     .single()
@@ -919,7 +1078,11 @@ async function verifyPayment(request: Request, body: Record<string, unknown>) {
       signature_verified: true,
       status: 'captured',
       payment_method: finalPayment.method ?? null,
-      gateway_response: { cart_id: cartId, razorpay: finalPayment },
+      gateway_response: {
+        cart_id: cartId,
+        coupon_discount_amount: payment.gateway_response?.coupon_discount_amount ?? 0,
+        razorpay: finalPayment,
+      },
       paid_at: paidAt,
     })
     .eq('id', payment.id)
@@ -933,20 +1096,23 @@ async function verifyPayment(request: Request, body: Record<string, unknown>) {
   if (updateOrderError) throw updateOrderError
 
   if (order.coupon_id && Number(order.discount_amount) > 0) {
+    const couponDiscountAmount = Number(
+      payment.gateway_response?.coupon_discount_amount ?? 0,
+    )
     const { data: redemption, error: redemptionLookupError } = await admin
       .from('coupon_redemptions')
       .select('id')
       .eq('order_id', orderId)
       .maybeSingle()
     if (redemptionLookupError) throw redemptionLookupError
-    if (!redemption) {
+    if (!redemption && couponDiscountAmount > 0) {
       const { error: redemptionError } = await admin
         .from('coupon_redemptions')
         .insert({
           coupon_id: order.coupon_id,
           order_id: orderId,
           user_id: user.id,
-          discount_amount: order.discount_amount,
+          discount_amount: couponDiscountAmount,
         })
       if (redemptionError) throw redemptionError
     }
@@ -1260,6 +1426,7 @@ Deno.serve(async (request) => {
 
   try {
     const body = await request.json() as Record<string, unknown>
+    if (body.action === 'quote-shipping') return await quoteShipping(request, body)
     if (body.action === 'create-order') return await createOrder(request, body, 'razorpay')
     if (body.action === 'create-cod-order') return await createOrder(request, body, 'cod')
     if (body.action === 'verify-payment') return await verifyPayment(request, body)

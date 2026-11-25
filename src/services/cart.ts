@@ -8,6 +8,7 @@
 import { supabase } from '@/lib/supabase'
 import type { Cart, CartItem, CartItemInsert } from '@/lib/types'
 import { resolveProductImageUrl } from '@/lib/product-images'
+import { getBundleDiscount } from '@/lib/promotions'
 
 export interface GuestCartLine {
   variantId: string
@@ -129,6 +130,7 @@ export async function clearCart(cartId: string): Promise<void> {
 export interface CartSummary {
   itemCount: number
   subtotal: number
+  bundleDiscount: number
   items: Array<{
     id: string
     variantId: string
@@ -137,6 +139,7 @@ export interface CartSummary {
     variantName: string | null
     sku: string | null
     sizeLabel: string | null
+    isDefault: boolean
     unitPrice: number
     compareAtPrice: number | null
     lineTotal: number
@@ -170,6 +173,7 @@ export async function getCartSummary(cartId: string): Promise<CartSummary> {
     variant: {
       sku: string | null
       size_label: string | null
+      is_default: boolean
       price: number
       compare_at_price: number | null
       product: {
@@ -195,6 +199,7 @@ export async function getCartSummary(cartId: string): Promise<CartSummary> {
       variantName: row.variant?.size_label ?? null,
       sku: row.variant?.sku ?? null,
       sizeLabel: row.variant?.size_label ?? null,
+      isDefault: row.variant?.is_default ?? false,
       unitPrice,
       compareAtPrice: row.variant?.compare_at_price ?? null,
       lineTotal,
@@ -205,13 +210,20 @@ export async function getCartSummary(cartId: string): Promise<CartSummary> {
     }
   })
 
-  return { itemCount, subtotal, items: mapped }
+  return {
+    itemCount,
+    subtotal,
+    bundleDiscount: Math.min(getBundleDiscount(mapped), subtotal),
+    items: mapped,
+  }
 }
 
 export async function getGuestCartSummary(
   guestItems: GuestCartLine[],
 ): Promise<CartSummary> {
-  if (!guestItems.length) return { itemCount: 0, subtotal: 0, items: [] }
+  if (!guestItems.length) {
+    return { itemCount: 0, subtotal: 0, bundleDiscount: 0, items: [] }
+  }
 
   const quantities = new Map(
     guestItems.map((item) => [item.variantId, item.quantity]),
@@ -222,6 +234,7 @@ export async function getGuestCartSummary(
       id,
       sku,
       size_label,
+      is_default,
       price,
       compare_at_price,
       is_active,
@@ -240,6 +253,7 @@ export async function getGuestCartSummary(
     id: string
     sku: string | null
     size_label: string | null
+    is_default: boolean
     price: number
     compare_at_price: number | null
     product: {
@@ -262,6 +276,7 @@ export async function getGuestCartSummary(
       variantName: variant.size_label,
       sku: variant.sku,
       sizeLabel: variant.size_label,
+      isDefault: variant.is_default,
       unitPrice: Number(variant.price),
       compareAtPrice:
         variant.compare_at_price == null
@@ -277,6 +292,10 @@ export async function getGuestCartSummary(
   return {
     itemCount: items.reduce((count, item) => count + item.quantity, 0),
     subtotal: items.reduce((total, item) => total + item.lineTotal, 0),
+    bundleDiscount: Math.min(
+      getBundleDiscount(items),
+      items.reduce((total, item) => total + item.lineTotal, 0),
+    ),
     items,
   }
 }

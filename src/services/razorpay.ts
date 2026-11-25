@@ -26,6 +26,21 @@ export interface ShippingAddress {
 
 export type CheckoutMethod = 'razorpay' | 'cod'
 
+export async function getShiprocketShippingQuote(
+  pincode: string,
+  paymentMethod: CheckoutMethod,
+): Promise<number> {
+  const { data, error } = await supabase.functions.invoke('razorpay', {
+    body: { action: 'quote-shipping', pincode, paymentMethod },
+  })
+  if (error) await throwFunctionError(error)
+  const fee = Number(data?.fee)
+  if (!Number.isFinite(fee) || fee < 0) {
+    throw new Error('Shiprocket returned an invalid delivery charge.')
+  }
+  return fee
+}
+
 export interface RazorpayPaymentResponse {
   razorpay_payment_id: string
   razorpay_order_id: string
